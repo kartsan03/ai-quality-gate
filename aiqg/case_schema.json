@@ -21,9 +21,14 @@
             "schema": {"type": "object"}
           },
           "anyOf": [
-            {"required": ["schema_file"]},
-            {"required": ["schema"]}
-          ]
+            {
+              "required": ["schema_file"]
+            },
+            {
+              "required": ["schema"]
+            }
+          ],
+          "additionalProperties": false
         },
         "required_fields": {
           "type": "object",
@@ -54,22 +59,26 @@
           "properties": {
             "fields": {
               "type": "array",
+              "minItems": 1,
               "items": {"type": "string", "minLength": 1}
             },
             "numbers_in": {
               "type": "array",
+              "minItems": 1,
               "items": {"type": "string", "minLength": 1}
             },
             "require_citations": {"type": "string", "minLength": 1}
           },
-          "additionalProperties": false
+          "additionalProperties": false,
+          "minProperties": 1
         },
         "forbidden_phrases": {
           "type": ["object", "null"],
           "properties": {
             "phrases": {
               "type": "array",
-              "items": {"type": "string"}
+              "minItems": 1,
+              "items": {"type": "string", "minLength": 1}
             }
           },
           "additionalProperties": false
@@ -85,9 +94,14 @@
             }
           },
           "anyOf": [
-            {"required": ["file"]},
-            {"required": ["expected"]}
-          ]
+            {
+              "required": ["file"]
+            },
+            {
+              "required": ["expected"]
+            }
+          ],
+          "additionalProperties": false
         },
         "stability": {
           "type": "object",
@@ -99,6 +113,39 @@
               "items": {"type": "string", "minLength": 1}
             }
           },
+          "additionalProperties": false
+        },
+        "tool_calls": {
+          "type": "object",
+          "properties": {
+            "field": {"type": "string", "minLength": 1},
+            "required": {
+              "type": "array",
+              "minItems": 1,
+              "items": {"type": "string", "minLength": 1}
+            },
+            "forbidden": {
+              "type": "array",
+              "minItems": 1,
+              "items": {"type": "string", "minLength": 1}
+            },
+            "allowed": {
+              "type": "array",
+              "minItems": 1,
+              "items": {"type": "string", "minLength": 1}
+            }
+          },
+          "anyOf": [
+            {
+              "required": ["required"]
+            },
+            {
+              "required": ["forbidden"]
+            },
+            {
+              "required": ["allowed"]
+            }
+          ],
           "additionalProperties": false
         }
       }

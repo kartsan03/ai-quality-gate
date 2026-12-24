@@ -1,10 +1,11 @@
-"""Static HTML report. No JS, one self-contained file.
+"""Reports: static HTML (no JS, one self-contained file), JUnit XML, GitHub annotations.
 
-Design: technical-mono, dense, styled like the CI log it accompanies.
+HTML design: technical-mono, dense, styled like the CI log it accompanies.
 Two semantic colors only (pass green, fail red); everything else is neutral.
 """
 
 import html
+import re
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -38,6 +39,14 @@ ul.failures li { margin: .1rem 0; }
 """
 
 
+def group_by_case(results):
+    """Results per case file, so two cases that share a name stay apart."""
+    groups = {}
+    for r in results:
+        groups.setdefault((r.case, r.case_file), []).append(r)
+    return [(name, rows) for (name, _), rows in sorted(groups.items(), key=lambda g: g[0])]
+
+
 def _row(result):
     cls = "fail" if result.failures else "pass"
     status = "FAIL" if result.failures else "PASS"
@@ -51,7 +60,7 @@ def _row(result):
 
 def write_report(results, path):
     failed = [r for r in results if r.failures]
-    cases = sorted({r.case for r in results})
+    cases = group_by_case(results)
     outputs = {r.output_file for r in results if r.output_file != "(all outputs)"}
 
     if failed:
@@ -69,8 +78,7 @@ def write_report(results, path):
         failures_table = '<h2>Failures by validator</h2><p class="pass">none</p>'
 
     sections = []
-    for case in cases:
-        case_results = [r for r in results if r.case == case]
+    for case, case_results in cases:
         case_failed = sum(1 for r in case_results if r.failures)
         badge = (f'<span class="fail">{case_failed} failing</span>' if case_failed
                  else '<span class="pass">all passing</span>')
@@ -107,32 +115,27 @@ def write_report(results, path):
     out.write_text(page, encoding="utf-8")
 
 
-def write_junit(results, path):
-    """JUnit XML so CI renders gate failures as annotated test results."""
-    by_case = {}
-    for r in results:
-        by_case.setdefault(r.case, []).append(r)
+def _xml(text):
+    # Control characters are not allowed in XML 1.0, not even escaped.
+    return html.escape(re.sub(r"[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]", "\ufffd", text))
 
+
+def write_junit(results, path):
+    """JUnit XML for CI systems that show test results."""
     suites = []
-    for case in sorted(by_case):
-        rows = by_case[case]
+    for case, rows in group_by_case(results):
         n_failed = sum(1 for r in rows if r.failures)
         testcases = []
         for r in rows:
-            name = f"{r.check} [{r.output_file}]"
+            head = f'<testcase classname="{_xml(case)}" name="{_xml(f"{r.check} [{r.output_file}]")}"'
             if r.failures:
-                detail = "\n".join(r.failures)
-                testcases.append(
-                    f'<testcase classname="{html.escape(case)}" name="{html.escape(name)}">'
-                    f'<failure message="{html.escape(r.failures[0])}">'
-                    f"{html.escape(detail)}</failure></testcase>"
-                )
+                detail = _xml("\n".join(r.failures))
+                testcases.append(f'{head}><failure message="{_xml(r.failures[0])}">'
+                                 f"{detail}</failure></testcase>")
             else:
-                testcases.append(
-                    f'<testcase classname="{html.escape(case)}" name="{html.escape(name)}"/>'
-                )
+                testcases.append(f"{head}/>")
         suites.append(
-            f'<testsuite name="{html.escape(case)}" tests="{len(rows)}" failures="{n_failed}">'
+            f'<testsuite name="{_xml(case)}" tests="{len(rows)}" failures="{n_failed}">'
             + "".join(testcases)
             + "</testsuite>"
         )
@@ -140,3 +143,44 @@ def write_junit(results, path):
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("<testsuites>" + "".join(suites) + "</testsuites>", encoding="utf-8")
+
+
+def _command(text, *, is_property=False):
+    """Escape text for a GitHub workflow command."""
+    text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return text.replace(":", "%3A").replace(",", "%2C") if is_property else text
+
+
+def github_annotations(results):
+    """One ::error line per failed check, shown by GitHub on the output file."""
+    lines = []
+    for r in results:
+        if r.failures:
+            file = r.case_file if r.output_file == "(all outputs)" else r.output_file
+            lines.append(f"::error file={_command(file, is_property=True)},"
+                         f"title={_command(f'{r.case}: {r.check}', is_property=True)}"
+                         f"::{_command(chr(10).join(r.failures))}")
+    return lines
+
+
+SUMMARY_LIMIT = 50
+
+
+def github_summary(results):
+    """Markdown for the job summary page."""
+    def cell(text):
+        return html.escape(text).replace("|", "&#124;").replace("\n", " ")
+
+    failed = [r for r in results if r.failures]
+    verdict = "failed" if failed else "passed"
+    lines = [f"### AI Quality Gate {verdict}", "",
+             f"{len(group_by_case(results))} cases, {len(results) - len(failed)} checks passed, "
+             f"{len(failed)} failed", ""]
+    if failed:
+        lines += ["| Case | Check | Output | Problem |", "|---|---|---|---|"]
+        for r in failed[:SUMMARY_LIMIT]:
+            problems = "<br>".join(cell(f) for f in r.failures)
+            lines.append(f"| {cell(r.case)} | {cell(r.check)} | {cell(r.output_file)} | {problems} |")
+        if len(failed) > SUMMARY_LIMIT:
+            lines += ["", f"{len(failed) - SUMMARY_LIMIT} more failed checks are in the job log."]
+    return "\n".join(lines) + "\n"

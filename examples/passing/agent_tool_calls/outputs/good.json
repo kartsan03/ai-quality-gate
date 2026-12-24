@@ -1,0 +1,18 @@
+{
+  "tool_calls": [
+    {
+      "name": "lookup_order",
+      "arguments": {
+        "order_id": "ORD-4821"
+      }
+    },
+    {
+      "name": "create_replacement",
+      "arguments": {
+        "order_id": "ORD-4821",
+        "reason": "cracked screen"
+      }
+    }
+  ],
+  "answer": "A replacement for order ORD-4821 is on its way."
+}
