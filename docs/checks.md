@@ -17,9 +17,28 @@ checks:                       # required; one or more of the checks below
   ...
 ```
 
-Missing required keys, unknown check names, a `json_schema` or `snapshot`
-section without a schema source, and invalid YAML are setup errors: `aiqg`
-prints a message and exits `2`.
+`case.yaml` works too. An output file ending in `.txt` or `.md` is read as free
+text and checked as `{"text": "..."}`.
+
+Missing required keys, unknown checks or options, empty rules, broken regexes,
+invalid JSON Schemas and invalid YAML are setup errors: `aiqg` prints a message
+and exits `2`.
+
+`aiqg init` puts a `yaml-language-server` comment at the top of `case.yml`, which
+gives completion and validation in editors that support it.
+
+## Paths
+
+Every field name is a path into the output:
+
+| Path | Selects |
+|---|---|
+| `customer.name` | a key in a nested object |
+| `items.0.sku` | one list element, counted from 0 |
+| `items.*.sku` | that key in every element |
+
+A path that matches nothing, including `items.*.sku` on an empty list, fails the
+check.
 
 ## json_schema
 
@@ -31,6 +50,9 @@ json_schema:
   # or inline:
   # schema: {type: object, required: [total]}
 ```
+
+`$ref` works inside the schema. Remote schemas are never downloaded; a `$ref` to
+one is a setup error.
 
 Failure message:
 
@@ -45,8 +67,8 @@ required_fields:
   fields: [customer.name, total]   # dotted paths into the output
 ```
 
-Fails when a value is missing, an empty string, or an empty list. `0` and
-`false` count as present.
+Fails when a value is missing, `null`, a blank string, an empty list or an empty
+object. `0` and `false` count as present.
 
 ```
 required field missing or empty: total
@@ -72,15 +94,28 @@ Three independent options, combinable:
 
 ```yaml
 grounding:
-  fields: [vendor, total]       # each value must appear in the source text
+  fields: [vendor, total, citations.*.quote]   # each value must appear in the source text
   numbers_in: [answer]          # every number in the field must appear in the source
   require_citations: citations  # the field must be a non-empty list
 ```
 
-Matching is substring containment after light normalization: lowercased,
-whitespace collapsed, `$`, `,`, `€` separators stripped. `5,868.50` matches a
-source that says `5868.50`. This catches copied-vs-invented values and numbers,
-not paraphrase — see Limitations in the README.
+Text is compared in lower case with whitespace and quote marks normalized. A value
+must start at the start of a word: `art` is not found in `party`, while `refund`
+is found in `refunds`.
+
+Numbers are compared by value, whether the output has `5868.5` or `"5,868.50"`:
+
+| In the source | Read as |
+|---|---|
+| `5,868.50`, `5 868.50`, `5.868,50`, `€5868.5` | 5868.5 |
+| `1,250` | 1250 (a comma before three digits separates thousands) |
+| `1.250` | 1.25 |
+| `-50`, `-$50`, `(50)` | -50 or 50, because a dash can also be a hyphen |
+| `INV-0187` | not a number, because of the leading zero |
+
+A number never matches part of a longer one: `10` is not found in `100`.
+
+This catches invented values, not paraphrase. See Limitations in the README.
 
 ```
 grounding: total='6,868.50' not found in source
@@ -88,7 +123,34 @@ grounding: number '30' in answer not found in source
 grounding: no citations in citations
 ```
 
-Numbers are extracted with `\d[\d,.]*\d|\d`.
+## tool_calls
+
+For agents. Checks which tools were called in a recorded run. Use at least one of
+`required`, `forbidden` and `allowed`:
+
+```yaml
+tool_calls:
+  field: tool_calls             # where the calls are; this is the default
+  required: [lookup_order]      # each must be called at least once
+  forbidden: [issue_refund]     # none may be called
+  allowed: [lookup_order, reply_to_customer]   # nothing else may be called
+```
+
+The field is a list. Each call can be a name (`"lookup_order"`), an object with
+`name`, or an object with `function.name`. Blocks with a `type` but no name, such
+as text blocks, are skipped, so you can point `field` at a full `content` list.
+
+Record `[]` when no tool was called. A missing field is a failure.
+
+```
+tool_calls: 'lookup_order' was not called
+tool_calls: forbidden tool 'issue_refund' was called
+tool_calls: 'escalate_to_manager' is not an allowed tool
+```
+
+To check arguments, use the other checks with a path such as
+`tool_calls.*.arguments.order_id`. That needs `arguments` recorded as an object,
+not as a JSON string.
 
 ## forbidden_phrases
 
@@ -98,17 +160,26 @@ forbidden_phrases:
   phrases: ["i cannot help with that"]
 ```
 
-Case-insensitive substring search across every string value in the output,
-recursing through nested objects and lists.
+Searches every string in the output, including nested ones. Case, line breaks and
+curly quotes make no difference. Your own `phrases` replace the built-in list.
 
 Built-in list:
 
 - `as an ai language model`
 - `as a language model`
 - `as an ai assistant`
+- `as an ai model`
 - `i don't have enough information`
 - `i do not have enough information`
 - `i cannot assist with`
+- `i can't assist with`
+- `i cannot help with that`
+- `i can't help with that`
+- `i'm unable to assist with`
+- `i'm unable to help with that`
+- `as of my last knowledge update`
+- `<think>`
+- `</think>`
 
 ```
 forbidden phrase 'as an ai language model' in output
@@ -137,7 +208,8 @@ snapshot: vendor: unexpected value 'Nordwind Logistics GmbH'
 
 Runs once per case, not per output: every recorded output must agree on each
 listed field. To use it, record the same input several times (`run_1.json`,
-`run_2.json`, ...); the gate matches `outputs_glob` and sorts by filename.
+`run_2.json`, ...); the gate matches `outputs_glob` and sorts by filename. Fewer
+than two recorded outputs is a setup error, because there is nothing to compare.
 
 ```yaml
 stability:
@@ -145,18 +217,14 @@ stability:
 ```
 
 ```
-stability: category differs across outputs: run_1.json='account_access', run_3.json='billing'
+stability: category differs across outputs: run_1.json="account_access", run_3.json="billing"
 ```
 
 ## Malformed JSON
 
 An output file that is not valid JSON is reported as a `json_parse` failure for
-that file. The run continues; the gate exits `1`.
-
-## Dotted paths
-
-All field lookups accept dotted paths (`customer.name`). List indexing
-(`items.0.name`) is not supported.
+that file. So are `NaN` and `Infinity`, which JSON does not allow, and files that
+are not UTF-8. The run continues; the gate exits `1`.
 
 ## Exit codes
 
@@ -164,4 +232,4 @@ All field lookups accept dotted paths (`customer.name`). List indexing
 |---|---|
 | `0` | All checks passed |
 | `1` | At least one check failed — a gate failure |
-| `2` | Setup error: bad path, no cases, malformed case file |
+| `2` | Setup error: bad path, no cases, malformed case file, broken regex or schema |
