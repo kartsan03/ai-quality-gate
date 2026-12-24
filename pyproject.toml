@@ -1,11 +1,11 @@
 [project]
 name = "aiqg"
-version = "0.3.1"
-description = "Local quality gate for recorded AI/LLM outputs"
+dynamic = ["version"]
+description = "CI gate for recorded LLM and agent outputs: schema, grounding, tool calls, snapshots. No model calls."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
-keywords = ["llm", "ai", "testing", "ci", "regression-testing", "evaluation", "quality-gate", "hallucination", "promptfoo", "deepeval"]
+keywords = ["llm", "ai", "testing", "ci", "regression-testing", "evaluation", "quality-gate", "hallucination", "agents", "tool-calling", "structured-output", "promptfoo", "deepeval"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -15,12 +15,13 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Software Development :: Quality Assurance",
     "Topic :: Software Development :: Testing",
 ]
 dependencies = [
     "PyYAML>=6",
-    "jsonschema>=4",
+    "jsonschema>=4.18",
 ]
 
 [project.urls]
@@ -30,7 +31,7 @@ Changelog = "https://github.com/kartsan03/ai-quality-gate/blob/main/CHANGELOG.md
 Documentation = "https://github.com/kartsan03/ai-quality-gate/tree/main/docs"
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "ruff"]
 
 [project.scripts]
 aiqg = "aiqg.cli:main"
@@ -44,3 +45,12 @@ packages = ["aiqg"]
 
 [tool.setuptools.package-data]
 aiqg = ["case_schema.json"]
+
+[tool.setuptools.dynamic]
+version = {attr = "aiqg.__version__"}
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]

@@ -1,7 +1,7 @@
 # Recording outputs
 
 aiqg never calls a model. The gate runs against recorded JSON outputs that you
-commit next to the case. What a case needs:
+commit next to the case (`.txt` and `.md` files work for free text). What a case needs:
 
 ```
 my_case/
@@ -30,7 +30,9 @@ cat pipeline_logs.jsonl | aiqg ingest --out invoice_extraction/outputs --field r
 ```
 
 Writes `0000.json`, `0001.json`, … into `--out` (default `outputs`). Empty
-input or a missing `--field` is a setup error (exit 2).
+input or a missing `--field` is a setup error (exit 2). If the directory already
+holds `.json` files that this run does not replace, `ingest` warns you, because the
+gate will check those too.
 
 ## From logs (manual)
 

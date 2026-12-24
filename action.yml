@@ -1,0 +1,61 @@
+name: AI Quality Gate
+description: Fail the build when recorded LLM or agent outputs break your rules. No model calls, no API keys.
+branding:
+  icon: check-square
+  color: green
+inputs:
+  path:
+    description: case.yml file or directory of cases
+    required: true
+  junit:
+    description: optional path for a JUnit XML report
+    required: false
+    default: ""
+  html:
+    description: optional path for a static HTML report
+    required: false
+    default: ""
+  install:
+    description: >-
+      pip requirement to install instead of the version of this action,
+      for example aiqg==0.4.0
+    required: false
+    default: ""
+  python-version:
+    description: Python version that runs the gate (your own Python setup is left alone)
+    required: false
+    default: "3.14"
+runs:
+  using: composite
+  steps:
+    - id: python
+      uses: actions/setup-python@v7
+      with:
+        python-version: ${{ inputs.python-version }}
+        update-environment: false
+    - name: Install aiqg
+      shell: bash
+      env:
+        PYTHON: ${{ steps.python.outputs.python-path }}
+        AIQG_INSTALL: ${{ inputs.install }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        "$PYTHON" -m pip install --quiet --disable-pip-version-check --upgrade \
+          --target "$RUNNER_TEMP/aiqg" "${AIQG_INSTALL:-$ACTION_PATH}"
+    - name: Run aiqg
+      shell: bash
+      env:
+        PYTHON: ${{ steps.python.outputs.python-path }}
+        PYTHONPATH: ${{ runner.temp }}/aiqg
+        AIQG_PATH: ${{ inputs.path }}
+        AIQG_JUNIT: ${{ inputs.junit }}
+        AIQG_HTML: ${{ inputs.html }}
+      run: |
+        args=(run "$AIQG_PATH" --github)
+        if [ -n "$AIQG_JUNIT" ]; then
+          args+=(--junit "$AIQG_JUNIT")
+        fi
+        if [ -n "$AIQG_HTML" ]; then
+          args+=(--html "$AIQG_HTML")
+        fi
+        "$PYTHON" -m aiqg "${args[@]}"

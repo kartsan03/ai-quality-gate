@@ -1,0 +1,2 @@
+Customer message:
+Hi, order ORD-4821 arrived with a cracked screen. I paid 249.90 EUR and would like a replacement.

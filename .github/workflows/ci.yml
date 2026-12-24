@@ -1,22 +1,65 @@
 name: ci
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        include:
+          - {os: windows-latest, python: "3.14"}
+          - {os: macos-latest, python: "3.14"}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - run: pip install -e .[dev]
+      - run: ruff check .
       - run: pytest
-      - name: quality gate on passing examples
+      - name: passing examples must exit 0
         run: python -m aiqg run examples/passing/
-      - name: regression examples must fail (proves the gate catches bad outputs)
+      - name: regression examples must exit 1 (proves the gate catches bad outputs)
         run: |
-          if python -m aiqg run examples/regressions/ --html report.html; then
-            echo "regression examples contain bad outputs; the gate should have failed" >&2
+          code=0
+          python -m aiqg run examples/regressions/ --html report.html || code=$?
+          if [ "$code" -ne 1 ]; then
+            echo "expected exit code 1 for the regression examples, got $code" >&2
             exit 1
           fi
+
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./
+        with:
+          path: examples/passing
+      - id: regressions
+        uses: ./
+        continue-on-error: true
+        with:
+          path: examples/regressions
+          junit: junit.xml
+      - name: the action must fail on the regression examples
+        env:
+          OUTCOME: ${{ steps.regressions.outcome }}
+        run: test "$OUTCOME" = failure && test -s junit.xml

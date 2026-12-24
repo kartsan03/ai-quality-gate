@@ -1,11 +1,14 @@
 import json
 import os
+import re
+import sys
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 
 import jsonschema
 import yaml
+from referencing.exceptions import Unresolvable
 
 from . import checks
 
@@ -15,7 +18,7 @@ def _resolve_under(case_dir, rel, *, label):
     if rel is None or str(rel).strip() == "":
         raise ValueError(f"{label}: path must be a non-empty relative path")
     rel = str(rel)
-    if Path(rel).is_absolute():
+    if Path(rel).anchor:  # is_absolute() is False for /x on Windows
         raise ValueError(f"{label}: path must be relative to the case directory, got {rel!r}")
     if ".." in Path(rel).parts:
         raise ValueError(f"{label}: path escapes case directory: {rel!r}")
@@ -32,7 +35,7 @@ def _glob_under(case_dir, pattern):
     if pattern is None or str(pattern).strip() == "":
         raise ValueError("outputs_glob: path must be a non-empty relative path")
     pattern = str(pattern)
-    if Path(pattern).is_absolute():
+    if Path(pattern).anchor:
         raise ValueError(
             f"outputs_glob: path must be relative to the case directory, got {pattern!r}"
         )
@@ -48,8 +51,25 @@ def _glob_under(case_dir, pattern):
             raise ValueError(
                 f"outputs_glob: matched path escapes case directory: {path.as_posix()}"
             ) from e
-        files.append(path)
+        if path.is_file():
+            files.append(path)
     return files
+
+
+def _reject_constant(name):
+    raise ValueError(f"{name} is not valid JSON")
+
+
+def _read_json(path):
+    # utf-8-sig: files written by Windows tools often start with a BOM.
+    return json.loads(path.read_text(encoding="utf-8-sig"), parse_constant=_reject_constant)
+
+
+def _read_output(path):
+    """Parsed JSON; a .txt or .md file is free text and becomes {"text": ...}."""
+    if path.suffix.lower() in {".txt", ".md"}:
+        return {"text": path.read_text(encoding="utf-8-sig")}
+    return _read_json(path)
 
 
 _CI_TRUTHY = {"1", "true", "TRUE", "yes"}
@@ -66,6 +86,7 @@ PER_OUTPUT = {
     "grounding": checks.check_grounding,
     "forbidden_phrases": checks.check_forbidden_phrases,
     "snapshot": checks.check_snapshot,
+    "tool_calls": checks.check_tool_calls,
 }
 
 _CASE_SCHEMA = json.loads(
@@ -79,6 +100,7 @@ class CheckResult:
     check: str
     output_file: str
     failures: list
+    case_file: str = ""
 
 
 def _validate_case_schema(case, case_path):
@@ -92,10 +114,26 @@ def _validate_case_schema(case, case_path):
     raise ValueError(f"{case_path.as_posix()}: invalid case.yml{where}: {e.message}")
 
 
+def _validate_patterns(conf, case_path):
+    """Broken regexes and JSON Schemas are setup errors, found before any output is read."""
+    for field, pattern in conf.get("regex", {}).get("fields", {}).items():
+        try:
+            re.compile(pattern)
+        except re.error as e:
+            raise ValueError(f"{case_path.as_posix()}: regex for {field}: {e}: {pattern!r}") from e
+    if "json_schema" in conf:
+        try:
+            jsonschema.Draft202012Validator.check_schema(conf["json_schema"]["schema"])
+        except jsonschema.SchemaError as e:
+            raise ValueError(
+                f"{case_path.as_posix()}: invalid JSON Schema at {e.json_path}: {e.message}"
+            ) from e
+
+
 def load_case(case_path, *, load_snapshot=True):
     case_dir = case_path.parent
     try:
-        case = yaml.safe_load(case_path.read_text(encoding="utf-8"))
+        case = yaml.safe_load(case_path.read_text(encoding="utf-8-sig"))
     except yaml.YAMLError as e:
         raise ValueError(f"{case_path.as_posix()}: invalid YAML: {e}") from e
     if not isinstance(case, dict):
@@ -112,15 +150,15 @@ def load_case(case_path, *, load_snapshot=True):
         schema_path = _resolve_under(
             case_dir, conf["json_schema"]["schema_file"], label="schema_file"
         )
-        conf["json_schema"]["schema"] = json.loads(schema_path.read_text(encoding="utf-8"))
+        conf["json_schema"]["schema"] = _read_json(schema_path)
     if load_snapshot and "file" in conf.get("snapshot", {}):
         snapshot_path = _resolve_under(
             case_dir, conf["snapshot"]["file"], label="snapshot.file"
         )
-        conf["snapshot"]["expected"] = json.loads(snapshot_path.read_text(encoding="utf-8"))
-    case["checks"] = conf
+        conf["snapshot"]["expected"] = _read_json(snapshot_path)
+    _validate_patterns(conf, case_path)
     source_path = _resolve_under(case_dir, case["source_file"], label="source_file")
-    case["source"] = source_path.read_text(encoding="utf-8")
+    case["source"] = source_path.read_text(encoding="utf-8-sig")
     case["output_files"] = _glob_under(case_dir, case["outputs_glob"])
     case["_case_dir"] = case_dir
     return case
@@ -132,24 +170,37 @@ def run_case(case_path):
     if not case["output_files"]:
         raise FileNotFoundError(f"{case_path}: no outputs match {case['outputs_glob']!r}")
 
+    if "stability" in case["checks"] and len(case["output_files"]) < 2:
+        raise ValueError(f"{case_path.as_posix()}: stability needs at least 2 recorded outputs, found 1")
+
     results = []
+
+    def add(check, output_file, failures):
+        results.append(CheckResult(name, check, output_file, failures, case_path.as_posix()))
+
     outputs = []
     for path in case["output_files"]:
         try:
-            outputs.append((path, json.loads(path.read_text(encoding="utf-8"))))
-        except json.JSONDecodeError as e:
-            results.append(CheckResult(name, "json_parse", path.as_posix(), [f"invalid JSON: {e}"]))
+            outputs.append((path, _read_output(path)))
+        except ValueError as e:  # broken JSON, NaN/Infinity or not UTF-8
+            add("json_parse", path.as_posix(), [f"invalid JSON: {e}"])
 
     for check_name, conf in case["checks"].items():
         if check_name == "stability":
             continue
         fn = PER_OUTPUT[check_name]
         for path, data in outputs:
-            results.append(CheckResult(name, check_name, path.as_posix(), fn(conf, data, case["source"])))
+            try:
+                failures = fn(conf, data, case["source"])
+            except Unresolvable as e:
+                raise ValueError(
+                    f"{case_path.as_posix()}: json_schema: cannot resolve $ref {e.ref!r} "
+                    "(remote schemas are never downloaded)"
+                ) from e
+            add(check_name, path.as_posix(), failures)
 
     if "stability" in case["checks"]:
-        failures = checks.check_stability(case["checks"]["stability"], outputs)
-        results.append(CheckResult(name, "stability", "(all outputs)", failures))
+        add("stability", "(all outputs)", checks.check_stability(case["checks"]["stability"], outputs))
     return results
 
 
@@ -157,7 +208,7 @@ def find_cases(target):
     target = Path(target)
     if target.is_file():
         return [target]
-    cases = sorted(target.rglob("case.yml"))
+    cases = sorted([*target.rglob("case.yml"), *target.rglob("case.yaml")])
     if not cases:
         raise FileNotFoundError(f"no case.yml files under {target}")
     return cases
@@ -184,7 +235,7 @@ def update_snapshots(target):
             raise FileNotFoundError(
                 f"{case_path}: no outputs match {case['outputs_glob']!r}"
             )
-        data = json.loads(case["output_files"][0].read_text(encoding="utf-8"))
+        data = _read_output(case["output_files"][0])
         dest = _resolve_under(case["_case_dir"], snap["file"], label="snapshot.file")
         dest.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         updated.append(dest.as_posix())
@@ -192,31 +243,34 @@ def update_snapshots(target):
 
 
 def ingest_jsonl(source, out_dir, field=None):
-    """Write one JSON file per JSONL line (or stdin) into out_dir."""
-    out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    if source == "-" or source is None:
-        import sys
-        lines = sys.stdin.read().splitlines()
-    else:
-        lines = Path(source).read_text(encoding="utf-8").splitlines()
-    written = []
-    n = 0
-    for line in lines:
-        line = line.strip()
-        if not line:
+    """Write one JSON file per JSONL line (or stdin) into out_dir.
+
+    Returns (written, leftover): leftover are .json files that were already there
+    and that this run did not replace.
+    """
+    if field and "*" in field.split("."):
+        raise ValueError(f"--field must point at one value, got {field!r}")
+    text = sys.stdin.read() if source in (None, "-") else Path(source).read_text(encoding="utf-8-sig")
+    objects = []
+    # Not splitlines(): it also splits on U+2028, which is legal inside a JSON string.
+    for number, line in enumerate(text.split("\n"), start=1):
+        if not line.strip():
             continue
         try:
-            obj = json.loads(line)
-        except json.JSONDecodeError as e:
-            raise ValueError(f"invalid JSON on line {n + 1}: {e}") from e
+            obj = json.loads(line, parse_constant=_reject_constant)
+        except ValueError as e:
+            raise ValueError(f"invalid JSON on line {number}: {e}") from e
         if field:
-            value = checks.get_path(obj, field)
-            if value is None:
-                raise ValueError(f"line {n + 1}: field {field!r} not found")
-            obj = value
+            obj = checks.select(obj, field)[0][1]
+            if obj is checks.MISSING or obj is None:
+                raise ValueError(f"line {number}: field {field!r} not found")
+        objects.append(obj)
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    written = []
+    for n, obj in enumerate(objects):
         path = out / f"{n:04d}.json"
         path.write_text(json.dumps(obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         written.append(path.as_posix())
-        n += 1
-    return written
+    leftover = sorted({p.as_posix() for p in out.glob("*.json")} - set(written))
+    return written, leftover

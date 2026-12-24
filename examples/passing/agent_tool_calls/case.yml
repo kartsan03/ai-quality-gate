@@ -1,0 +1,13 @@
+name: agent_tool_calls
+task_type: agent
+source_file: request.txt
+outputs_glob: outputs/*.json
+checks:
+  tool_calls:
+    required: [lookup_order]
+    allowed: [lookup_order, create_replacement, reply_to_customer]
+    forbidden: [issue_refund]
+  grounding:
+    fields: [tool_calls.*.arguments.order_id]
+    numbers_in: [answer]
+  forbidden_phrases: {}
