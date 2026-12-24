@@ -18,7 +18,7 @@ def _resolve_under(case_dir, rel, *, label):
     if rel is None or str(rel).strip() == "":
         raise ValueError(f"{label}: path must be a non-empty relative path")
     rel = str(rel)
-    if Path(rel).is_absolute():
+    if Path(rel).anchor:  # is_absolute() is False for /x on Windows
         raise ValueError(f"{label}: path must be relative to the case directory, got {rel!r}")
     if ".." in Path(rel).parts:
         raise ValueError(f"{label}: path escapes case directory: {rel!r}")
@@ -35,7 +35,7 @@ def _glob_under(case_dir, pattern):
     if pattern is None or str(pattern).strip() == "":
         raise ValueError("outputs_glob: path must be a non-empty relative path")
     pattern = str(pattern)
-    if Path(pattern).is_absolute():
+    if Path(pattern).anchor:
         raise ValueError(
             f"outputs_glob: path must be relative to the case directory, got {pattern!r}"
         )

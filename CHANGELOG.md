@@ -34,6 +34,7 @@ These can turn a passing case into a failing one. In each of them the old pass c
 - An output that is not UTF-8 fails that file instead of stopping the run. A byte order mark is accepted.
 - Two cases with the same name were merged in reports.
 - JUnit reports with control characters were not valid XML.
+- On Windows, an `outputs_glob` starting with `/` crashed instead of giving a setup error.
 - Grounding no longer accepts a value that is only part of a larger number in the source: an invented `10` passed against `Total due: 100 EUR`, `250` against `$1,250.00`. A zero decimal tail still matches (`1250` against `1,250.00`).
 - Snapshot compares values as JSON, like stability, so `true` no longer matches `1` and `false` no longer matches `0`.
 
