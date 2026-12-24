@@ -53,8 +53,8 @@ jobs:
           path: path/to/your/cases
 ```
 
-Each failed check becomes an annotation on the recorded output file, and the job
-summary gets a table of failures. No secrets are needed.
+Failed checks become annotations on the recorded output files (GitHub shows the
+first 10), and the job summary gets a table of failures. No secrets are needed.
 
 | Input | Default | Meaning |
 |---|---|---|
