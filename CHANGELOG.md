@@ -27,7 +27,7 @@ These can turn a passing case into a failing one. In each of them the old pass c
 ### Fixed
 
 - A broken regex, an invalid JSON Schema, an unreadable file or an internal error exited `1`, the code for a gate failure. They exit `2`.
-- Grounding rejected correct numbers: JSON numbers such as `5868.5` for `5,868.50`, European notation (`5.868,50`) and spaces between thousands (`5 868.50`).
+- Grounding rejected correct numbers: JSON numbers such as `100.0` for `100`, European notation (`5.868,50`) and spaces between thousands (`5 868.50`).
 - A remote `$ref` in a JSON Schema was downloaded during the run. It is now a setup error.
 - Forbidden phrases missed curly apostrophes and line breaks.
 - `ingest` broke on U+2028 inside a string, reported wrong line numbers after blank lines, and left files from an earlier run without a word. It now warns about them.
